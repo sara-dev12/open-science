@@ -100,6 +100,9 @@ const makeReadModel = (
     storageRoot,
     defaultProjectId: 'default-project',
     repository,
+    dependencyAnalyzer: {
+      project: vi.fn(async () => ({ stalenessByRunId: {}, invalidatedByRunId: {} }))
+    },
     findSession: vi.fn(() => session),
     runtimeBindings: () => ({
       python: {

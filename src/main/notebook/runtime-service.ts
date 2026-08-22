@@ -107,6 +107,7 @@ import {
   type NotebookExecutorLifecycleCallbacks,
   type NotebookSessionLifecycleCallbacks
 } from './session-lifecycle'
+import { NotebookDependencyAnalyzer } from './dependency-analysis'
 import {
   assertNotebookCodeAppendWithinLimit,
   assertNotebookCodeWithinLimit
@@ -219,6 +220,7 @@ type NotebookRuntimeServiceOptions = ProjectIdScope & {
     | 'markPackageMutationDirty'
     | 'refreshAfterPackageMutation'
   >
+  dependencyAnalyzer?: Pick<NotebookDependencyAnalyzer, 'project'>
 }
 
 // The wire binding plus the interpreter override the executor needs. `resolvedInterpreter` is set only
@@ -315,6 +317,7 @@ class NotebookRuntimeService {
   private readonly exportReader: NotebookExportReader
   private readonly runTerminalization: NotebookRunTerminalizationOwner
   private readonly executionOwner: NotebookExecutionOwner
+  private readonly dependencyAnalyzer: Pick<NotebookDependencyAnalyzer, 'project'>
   private readonly dataExecutionAdmission: NotebookDataExecutionAdmissionOwner
   private readonly packageOperations: NotebookPackageOperations
   private readonly repairPolicy: NotebookRuntimeRepairPolicy
@@ -350,6 +353,12 @@ class NotebookRuntimeService {
   constructor(private readonly options: NotebookRuntimeServiceOptions) {
     const defaultProjectId = resolveProjectId(options)
     this.repository = options.repository ?? new NotebookRunRepository(options.dataRoot)
+    this.dependencyAnalyzer =
+      options.dependencyAnalyzer ??
+      new NotebookDependencyAnalyzer({
+        storageRoot: options.dataRoot,
+        repository: this.repository
+      })
     this.exportReader = new NotebookExportReader({
       repository: this.repository,
       defaultProjectId,
@@ -394,6 +403,7 @@ class NotebookRuntimeService {
       storageRoot: options.dataRoot,
       defaultProjectId,
       repository: this.repository,
+      dependencyAnalyzer: this.dependencyAnalyzer,
       findSession: (sessionId) => this.sessions.get(this.sessionLifecycle.rootLane(sessionId)),
       runtimeBindings: (session) => this.runtimeBindingOwner.snapshot(session),
       isRestartRecommended: (processKey) =>
@@ -496,6 +506,13 @@ class NotebookRuntimeService {
       getMcpRpcConnectionResolver: () => this.mcpRpcConnectionResolver,
       notifyAvailable: (session, source) =>
         this.sessionLifecycle.notifyAvailable(session as RuntimeSession, source),
+      projectDependencies: (session, run, interpreter) =>
+        this.dependencyAnalyzer.project({
+          projectId: session.projectId,
+          sessionId: session.sessionId,
+          completedRun: run,
+          ...(interpreter ? { interpreter } : {})
+        }),
       platform: options.platform,
       shellProcess: options.shellProcess
     })
@@ -778,12 +795,12 @@ class NotebookRuntimeService {
   ): Promise<NotebookRunSummary> {
     return this.sessionLifecycle.runProjectOperation(request, async (deletionSignal) => {
       const session = await this.sessionLifecycle.ensure(request)
-      const run = await this.executionOwner.executeDataCell(
+      const { run, dependencyProjection } = await this.executionOwner.executeDataCell(
         session,
         request,
         signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal
       )
-      return this.sessionReadModel.toRunSummary(session, run)
+      return this.sessionReadModel.toRunSummary(session, run, dependencyProjection)
     })
   }
 

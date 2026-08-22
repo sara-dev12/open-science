@@ -136,6 +136,13 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
       'The notebook runtime does not classify files for you'
     )
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('not an execution verdict')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
+      '`stale` means a tracked dependency changed after that run'
+    )
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
+      'does not mean the run failed or its captured output is incorrect'
+    )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('write_artifact_file')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('open-science-artifacts')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
@@ -1162,6 +1169,19 @@ describe('compactNotebookExecutionResult', () => {
     expect(compact).not.toHaveProperty('script')
     expect(compact).not.toHaveProperty('roots')
     expect(compact.outputs).toEqual([{ type: 'display', data: { 'text/plain': '42' } }])
+  })
+
+  it('returns dependency invalidations to the agent after execution', () => {
+    const compact = compactNotebookExecutionResult({
+      ...runSummary({}),
+      staleness: { state: 'clear' },
+      invalidatedRuns: [{ runId: 'run-2', cellId: 'make-result', names: ['df'], state: 'stale' }]
+    })
+
+    expect(compact).toMatchObject({
+      staleness: { state: 'clear' },
+      invalidatedRuns: [{ runId: 'run-2', cellId: 'make-result', names: ['df'], state: 'stale' }]
+    })
   })
 
   it('keeps a practical diagnostic stream inline for the next agent step', () => {

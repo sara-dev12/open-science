@@ -3556,5 +3556,9 @@
   "This imported Connector requires a client secret entered locally.": "Для импортированного коннектора необходимо локально ввести секрет клиента.",
   "Authorization server URL is required for a pre-registered client.": "Для заранее зарегистрированного клиента требуется URL сервера авторизации.",
   "Client ID is required when a client secret is configured.": "Если настроен секрет клиента, необходимо указать идентификатор клиента.",
-  "Client metadata URL cannot be combined with a pre-registered client.": "URL метаданных клиента нельзя использовать вместе с заранее зарегистрированным клиентом."
+  "Client metadata URL cannot be combined with a pre-registered client.": "URL метаданных клиента нельзя использовать вместе с заранее зарегистрированным клиентом.",
+  "Variable changed after this run": "Переменная изменена после этого запуска",
+  "Variable tracking is limited": "Отслеживание переменных ограничено",
+  "Run [{{index}}] later changed {{names}}. This output is the snapshot recorded before that change; this run completed normally.": "Запуск [{{index}}] позднее изменил {{names}}. Этот вывод — снимок, записанный до изменения; сам запуск завершился нормально.",
+  "This run completed normally. Some variable relationships in this code could not be determined automatically, so later variable changes may not be linked back to this run.": "Этот запуск завершился нормально. Некоторые связи между переменными в этом коде не удалось определить автоматически, поэтому последующие изменения переменных могут не быть связаны с этим запуском."
 }

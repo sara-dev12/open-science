@@ -65,6 +65,7 @@ import {
 import type { NotebookShellProcess } from './shell-process'
 import { NOTEBOOK_CODE_LIMIT_BYTES } from './content-limits'
 import type { RuntimeDiagnosticLogger } from './runtime-diagnostics'
+import { projectNotebookDependencies, type AnalyzedNotebookRun } from './dependency-analysis'
 
 let storageRoot: string | undefined
 
@@ -734,6 +735,68 @@ describe('notebook runtime service', () => {
     expect(service.peekHandoffContext('session-1')).toBeUndefined()
   })
 
+  it('reports stale downstream runs when a new cell redefines their input', async () => {
+    const root = await createStorageRoot()
+    const analyzedRuns: AnalyzedNotebookRun[] = []
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      environmentStateTracker: verifiedPackageMutationTracker(),
+      dependencyAnalyzer: {
+        project: async ({ completedRun }) => {
+          if (completedRun && !analyzedRuns.some(({ run }) => run.runId === completedRun.runId)) {
+            analyzedRuns.push({
+              run: completedRun,
+              facts: completedRun.script.startsWith('y')
+                ? {
+                    state: 'available',
+                    definedNames: ['y'],
+                    usedNames: ['x'],
+                    mutatedNames: []
+                  }
+                : {
+                    state: 'available',
+                    definedNames: ['x'],
+                    usedNames: [],
+                    mutatedNames: []
+                  }
+            })
+          }
+          return projectNotebookDependencies(analyzedRuns)
+        }
+      },
+      executorFactory: () => ({
+        execute: async (request) => ({
+          status: 'completed',
+          stdout: '',
+          stderr: '',
+          traceback: '',
+          cwdAfter: request.cwd,
+          outputs: []
+        }),
+        shutdown: async () => ({ reaped: true })
+      })
+    })
+
+    await service.execute({ sessionId: 'session-1', workspaceCwd: root, code: 'x = 1' })
+    const downstream = await service.execute({
+      sessionId: 'session-1',
+      workspaceCwd: root,
+      code: 'y = x + 1'
+    })
+    const replacement = await service.execute({
+      sessionId: 'session-1',
+      workspaceCwd: root,
+      code: 'x = 2'
+    })
+
+    expect(replacement.invalidatedRuns).toEqual([
+      { runId: downstream.runId, cellId: downstream.cellId, names: ['x'], state: 'stale' }
+    ])
+  })
+
   it('streams agent code into a locked cell and runs it through the shared executor', async () => {
     const root = await createStorageRoot()
     const executions: NotebookExecutionRequest[] = []
@@ -868,6 +931,7 @@ describe('notebook runtime service', () => {
 
     expect(summary).toMatchObject({
       runId: 'notebook-run-42-1',
+      kernelEpochId: expect.any(String),
       cellId: begin.cellId,
       source: 'agent',
       script: "print('hello')",
@@ -919,6 +983,7 @@ describe('notebook runtime service', () => {
     expect(JSON.parse(rawRunJson).runs).toHaveLength(1)
     expect(JSON.parse(rawRunJson).runs[0]).toMatchObject({
       status: 'completed',
+      kernelEpochId: expect.any(String),
       environmentCapture: {
         state: 'available',
         manifestChecksum: 'a'.repeat(64)
@@ -3754,7 +3819,11 @@ describe('notebook runtime service', () => {
         repository
       })
 
-      await service.execute({ sessionId: 'session-1', workspaceCwd: root, code: '1' })
+      const firstRun = await service.execute({
+        sessionId: 'session-1',
+        workspaceCwd: root,
+        code: '1'
+      })
       const before = await service.state({ sessionId: 'session-1', workspaceCwd: root })
       const runJsonBefore = await readFile(before.runJsonPath, 'utf8')
       const changedCountBefore = changedSessions.length
@@ -3774,6 +3843,13 @@ describe('notebook runtime service', () => {
       ).toBe('idle')
       expect(await readFile(before.runJsonPath, 'utf8')).toBe(runJsonBefore)
       expect(changedSessions).toHaveLength(changedCountBefore)
+
+      const nextRun = await service.execute({
+        sessionId: 'session-1',
+        workspaceCwd: root,
+        code: '2'
+      })
+      expect(nextRun.kernelEpochId).not.toBe(firstRun.kernelEpochId)
     }
   )
 

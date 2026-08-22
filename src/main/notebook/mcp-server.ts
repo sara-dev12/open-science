@@ -40,6 +40,7 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   'The notebook already runs inside a writable session workspace. The cwd is already the session data dir; use plain relative paths for normal inputs and outputs. The connector handoff directory is outside that cwd and must be resolved from `OPEN_SCIENCE_HANDOFF_DIR`. Never copy a saved file onto the same path. Do not modify original user files.',
   'Use `inspect_packages` for version checks and `manage_packages` for installs. Never install inside a cell or shell. App-managed runtime contents belong under `$OPEN_SCIENCE_RUNTIME_DIR`, never the project, workspace, system Python, or a user global environment.',
   'MCP execution replies include bounded output for the next step; use it directly when sufficient. Full output remains in the notebook preview. Inspect stdout, stderr, traceback, outputs, and workingFiles, then revise and rerun if needed. The notebook runtime does not classify files for you.',
+  'Dependency metadata in notebook tool results describes execution order, not an execution verdict: `clear` means no later tracked dependency change was found, `stale` means a tracked dependency changed after that run, and `unknown` means variable changes could not be fully tracked. `stale` does not mean the run failed or its captured output is incorrect; rerun only when the task requires output from the current variable state.',
   'For a final user-facing file, call `write_artifact_file` from the `open-science-artifacts` server before announcing it. Use `source: { "kind": "localPath", "path": "plot.png" }` with the SAME relative filename you saved with and `producerRunId` set to the exact `runId` returned by the execution that last wrote it. Use inline content only for small text.',
   '</open_science_notebook_instructions>'
 ].join('\n')
@@ -555,6 +556,21 @@ const compactNotebookExecutionResult = (raw: unknown): unknown => {
     filesOmitted
   const captureTruncated = record.truncated === true
   const truncated = captureTruncated || resultCompacted
+  const invalidatedRuns = Array.isArray(record.invalidatedRuns)
+    ? record.invalidatedRuns.slice(0, 50).flatMap((value) => {
+        const invalidated = asRecord(value)
+        if (!invalidated) return []
+        return [
+          {
+            ...pickDefined(invalidated, ['runId', 'cellId', 'state']),
+            names: Array.isArray(invalidated.names) ? invalidated.names.slice(0, 20) : [],
+            ...(Array.isArray(invalidated.reasons)
+              ? { reasons: invalidated.reasons.slice(0, 20) }
+              : {})
+          }
+        ]
+      })
+    : []
 
   return {
     ...pickDefined(record, [
@@ -567,8 +583,10 @@ const compactNotebookExecutionResult = (raw: unknown): unknown => {
       'environment',
       'startedAt',
       'endedAt',
-      'exitCode'
+      'exitCode',
+      'staleness'
     ]),
+    ...(invalidatedRuns.length ? { invalidatedRuns } : {}),
     ...(stdout.text ? { stdout: stdout.text } : {}),
     ...(stderr.text ? { stderr: stderr.text } : {}),
     ...(traceback.text ? { traceback: traceback.text } : {}),
@@ -592,7 +610,11 @@ const compactNotebookExecutionResult = (raw: unknown): unknown => {
   }
 }
 
-const compactStateRun = (value: unknown, includeOutputPreview: boolean): unknown => {
+const compactStateRun = (
+  value: unknown,
+  includeOutputPreview: boolean,
+  staleness?: unknown
+): unknown => {
   const record = asRecord(value)
   if (!record) return value
   const text = asRecord(record.text)
@@ -629,6 +651,7 @@ const compactStateRun = (value: unknown, includeOutputPreview: boolean): unknown
       'truncated'
     ]),
     ...(workingFiles.length ? { workingFiles } : {}),
+    ...(staleness ? { staleness } : {}),
     ...(outputPreview ? { outputPreview } : {})
   }
 }
@@ -642,6 +665,7 @@ const compactNotebookStateResult = (raw: unknown): unknown => {
   const runs = Array.isArray(record.runs) ? record.runs : []
   const recentSource = Array.isArray(record.recentRuns) ? record.recentRuns : runs
   const recentRuns = recentSource.slice(-MAX_STATE_RUNS)
+  const runStaleness = asRecord(record.runStaleness)
   const cells = Array.isArray(record.cells)
     ? record.cells.slice(-MAX_STATE_CELLS).flatMap((cell) => {
         const cellRecord = asRecord(cell)
@@ -676,9 +700,12 @@ const compactNotebookStateResult = (raw: unknown): unknown => {
     ...(cells.length ? { cells } : {}),
     runCount:
       typeof record.runCount === 'number' ? record.runCount : runs.length || recentSource.length,
-    recentRuns: recentRuns.map((run, index) =>
-      compactStateRun(run, index === recentRuns.length - 1)
-    ),
+    recentRuns: recentRuns.map((run, index) => {
+      const runRecord = asRecord(run)
+      const staleness =
+        typeof runRecord?.runId === 'string' ? runStaleness?.[runRecord.runId] : undefined
+      return compactStateRun(run, index === recentRuns.length - 1, staleness)
+    }),
     environmentCount: Array.isArray(record.environments) ? record.environments.length : 0,
     ...(environments.length ? { environments } : {}),
     ...(Array.isArray(record.environments) && record.environments.length > environments.length

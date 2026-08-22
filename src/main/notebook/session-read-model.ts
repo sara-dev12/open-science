@@ -23,6 +23,11 @@ import type { NotebookLaneIdentity } from './lane-identity'
 import { resolveProjectId } from '../../shared/project-scope'
 import { NOTEBOOK_RENDERER_RUN_LIMIT } from './content-limits'
 import { DEFAULT_PY_ENV } from './runtime-paths'
+import {
+  unavailableNotebookDependencyProjection,
+  type NotebookDependencyAnalyzer,
+  type NotebookDependencyProjection
+} from './dependency-analysis'
 
 const DEFAULT_KERNEL_PROCESS_KEY = `python:${DEFAULT_PY_ENV}`
 
@@ -73,6 +78,7 @@ type NotebookSessionReadModelOptions<Session extends NotebookSessionReadSource> 
   storageRoot: string
   defaultProjectId: string
   repository: NotebookRunRepository
+  dependencyAnalyzer: Pick<NotebookDependencyAnalyzer, 'project'>
   findSession: (sessionId: string) => Session | undefined
   runtimeBindings: (session: Session) => NotebookRuntimeBindings
   isRestartRecommended: (processKey: string) => boolean
@@ -156,6 +162,9 @@ class NotebookSessionReadModel<Session extends NotebookSessionReadSource> {
       includeRunIds,
       historySummaryFrameId
     )
+    const dependencyProjection = await this.options.dependencyAnalyzer
+      .project({ projectId: session.projectId, sessionId: session.sessionId })
+      .catch(() => unavailableNotebookDependencyProjection(runWindow.runs))
     const terminatedKernelInstances = document.kernel.terminatedKernelInstances
     const defaultKernelTerminated = terminatedKernelInstances?.some(
       (instance) => kernelInstanceProcessKey(instance) === DEFAULT_KERNEL_PROCESS_KEY
@@ -199,6 +208,7 @@ class NotebookSessionReadModel<Session extends NotebookSessionReadSource> {
       recentRuns: sparseRunRead
         ? []
         : runWindow.runs.slice(-20).map((run) => this.toPublicRunRecord(run)),
+      runStaleness: dependencyProjection.stalenessByRunId,
       environments: this.environmentStatuses(session, terminatedKernelInstances),
       runtimeBindings: this.options.runtimeBindings(session)
     }
@@ -244,7 +254,11 @@ class NotebookSessionReadModel<Session extends NotebookSessionReadSource> {
     }
   }
 
-  toRunSummary(session: Session, run: NotebookRunRecord): NotebookRunSummary {
+  toRunSummary(
+    session: Session,
+    run: NotebookRunRecord,
+    dependencyProjection?: NotebookDependencyProjection
+  ): NotebookRunSummary {
     const inputFiles = (run.inputFiles ?? []).map((input) => {
       const publicInput = { ...input } as Partial<typeof input>
       delete publicInput.storageKey
@@ -256,7 +270,13 @@ class NotebookSessionReadModel<Session extends NotebookSessionReadSource> {
       notebookSessionRoot: session.notebookSessionRoot,
       dataRoot: session.dataRoot,
       runtimeRoot: getRuntimeRoot(this.options.storageRoot),
-      kernelName: 'python3'
+      kernelName: 'python3',
+      ...(dependencyProjection?.stalenessByRunId[run.runId]
+        ? { staleness: dependencyProjection.stalenessByRunId[run.runId] }
+        : {}),
+      ...(dependencyProjection?.invalidatedByRunId[run.runId]?.length
+        ? { invalidatedRuns: dependencyProjection.invalidatedByRunId[run.runId] }
+        : {})
     }
   }
 
